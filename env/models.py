@@ -1,11 +1,18 @@
 
 from pydantic import BaseModel, Field
-from typing import List, Optional, Dict, Literal
+from typing import List, Optional, Dict, Any, Literal
 
+
+# ==================================================
+# OBSERVATION MODEL
+# ==================================================
 
 class Observation(BaseModel):
+
     ticket_id: int
+
     customer_query: str
+
     history: List[str] = Field(default_factory=list)
 
     # Additional ticket information
@@ -14,8 +21,13 @@ class Observation(BaseModel):
     status: Optional[str] = None
 
 
+# ==================================================
+# ACTION MODEL
+# ==================================================
+
 class Action(BaseModel):
-    # Actions supported by the environment
+
+    # Supported actions
     action_type: Literal["classify", "respond", "escalate"]
 
     content: Optional[str] = None
@@ -27,9 +39,17 @@ class Action(BaseModel):
     resolution_summary: Optional[str] = None
 
 
+# ==================================================
+# REWARD MODEL
+# ==================================================
+
 class Reward(BaseModel):
+
+    # Overall reward score
     score: float
+
+    # Explanation of the reward
     feedback: str
 
-    # Individual reward components
-    breakdown: Dict[str, float] = Field(default_factory=dict)
+    # Supports strings, floats, integers and booleans
+    breakdown: Dict[str, Any] = Field(default_factory=dict)

@@ -1,46 +1,68 @@
-from fastapi import FastAPI
-import uvicorn
+
 import os
 import json
 
+from fastapi import FastAPI, HTTPException
 from env.environment import SupportEnv
 from env.models import Action
 from env.tasks import EasyTask, MediumTask, HardTask
 
-# 🔥 FastAPI app (Phase 1)
-app = FastAPI()
+
+# --------------------------------------------------
+# FASTAPI APPLICATION
+# --------------------------------------------------
+
+app = FastAPI(
+    title="OpenEnv Support Ticket API",
+    description="AI-powered customer support ticket environment",
+    version="0.3.0"
+)
 
 
-# 🔥 API ENDPOINTS
-@app.get("/")
-def root():
-    return {"message": "OpenEnv API running"}
+# --------------------------------------------------
+# GLOBAL ENVIRONMENT
+# --------------------------------------------------
+
+current_env = None
+current_obs = None
+current_task = None
 
 
-@app.post("/reset")
-def reset():
-    env = SupportEnv(EasyTask())
-    obs = env.reset()
+# --------------------------------------------------
+# TASK SELECTION
+# --------------------------------------------------
 
-    return {
-        "ticket_id": obs.ticket_id,
-        "customer_query": obs.customer_query,
-        "history": obs.history
-    }
+def get_task(difficulty):
+    difficulty = difficulty.lower()
+
+    if difficulty == "easy":
+        return EasyTask()
+    elif difficulty == "medium":
+        return MediumTask()
+    elif difficulty == "hard":
+        return HardTask()
+
+    raise ValueError("Invalid difficulty. Choose easy, medium, or hard.")
 
 
-@app.get("/state")
-def state():
-    return {"status": "running"}
+# --------------------------------------------------
+# AI AGENT
+# --------------------------------------------------
 
-
-# 🔥 FINAL SIMPLE_AGENT (LLM + FALLBACK)
 def simple_agent(obs):
+
     api_base = os.environ.get("API_BASE_URL")
     api_key = os.environ.get("API_KEY")
 
-    # 🔥 Use LLM if available (Validator case)
+    history = obs.history or []
+    query = obs.customer_query.lower()
+
+    # ----------------------------------------------
+    # LLM AGENT
+    # ----------------------------------------------
+
     if api_base and api_key:
+
         try:
             from openai import OpenAI
 
@@ -50,81 +72,324 @@ def simple_agent(obs):
             )
 
             prompt = f"""
-You are a customer support assistant.
+You are a professional customer support agent.
 
-Classify or respond to the query.
+Customer query:
+{obs.customer_query}
 
-Query: {obs.customer_query}
+Previous actions:
+{history}
 
-Return ONLY JSON:
+Choose the next useful action.
+
+Rules:
+1. Classify the ticket first.
+2. Do not repeat completed actions.
+3. If human intervention is required, escalate.
+4. Otherwise provide an empathetic and useful response.
+5. Include the ticket's important details in your response.
+
+Available actions:
+- classify
+- respond
+- escalate
+
+Return ONLY valid JSON:
 {{
-  "action_type": "classify or respond",
-  "content": "value"
+    "action_type": "classify or respond or escalate",
+    "content": "action details"
 }}
 """
 
             response = client.chat.completions.create(
                 model=os.environ.get("MODEL_NAME", "gpt-3.5-turbo"),
-                messages=[{"role": "user", "content": prompt}]
+                messages=[
+                    {"role": "user", "content": prompt}
+                ],
+                temperature=0.2
             )
 
             output = response.choices[0].message.content.strip()
+
+            # Handle JSON markdown fences if returned by the model.
+            output = output.replace("```json", "").replace("```", "").strip()
+
             parsed = json.loads(output)
 
             return Action(**parsed)
 
-        except:
-            pass  # fallback
+        except Exception as error:
+            print(f"LLM fallback: {error}", flush=True)
 
-    # 🔥 FALLBACK (prevents crash)
-    query = obs.customer_query.lower()
+    # ----------------------------------------------
+    # RULE-BASED FALLBACK AGENT
+    # ----------------------------------------------
 
-    if "delayed" in query:
-        return Action(action_type="classify", content="delivery")
+    classified = any(
+        item.startswith("classify:")
+        for item in history
+    )
 
-    if "damaged" in query:
-        return Action(action_type="respond", content="Sorry for the issue")
+    responded = any(
+        item.startswith("respond:")
+        for item in history
+    )
 
-    if "payment" in query:
-        return Action(action_type="classify", content="payment_issue")
+    escalated = any(
+        item.startswith("escalate:")
+        for item in history
+    )
 
-    return Action(action_type="classify", content="delivery")
+    # STEP 1: CLASSIFICATION
+
+    if not classified:
+
+        if "payment" in query or "deducted" in query:
+            category = "payment_issue"
+
+        elif "damaged" in query or "broken" in query:
+            category = "damaged_product"
+
+        elif "refund" in query:
+            category = "refund"
+
+        else:
+            category = "delivery"
+
+        return Action(
+            action_type="classify",
+            content=category
+        )
+
+    # STEP 2: ESCALATION FOR PAYMENT ISSUES
+
+    if (
+        ("payment" in query or "deducted" in query)
+        and not escalated
+    ):
+
+        return Action(
+            action_type="escalate",
+            content=(
+                "Payment was deducted but the order was not confirmed. "
+                "Human investigation is required."
+            )
+        )
+
+    # STEP 3: CUSTOMER RESPONSE
+
+    if not responded:
+
+        if "damaged" in query or "broken" in query:
+
+            response = (
+                "I am sorry that your product arrived damaged. "
+                "We understand the inconvenience. "
+                "Please share your order details and photos of the damaged product "
+                "so we can investigate and arrange a suitable resolution."
+            )
+
+        elif "refund" in query:
+
+            response = (
+                "I understand your concern regarding the refund. "
+                "Please share your order ID and payment details. "
+                "We will check the refund status and provide an update."
+            )
+
+        elif "payment" in query or "deducted" in query:
+
+            response = (
+                "We understand your payment concern. "
+                "Your issue has been escalated for investigation. "
+                "Please share your transaction ID so our support team can verify it."
+            )
+
+        else:
+
+            response = (
+                "I am sorry for the inconvenience caused by the delivery delay. "
+                "Please share your order ID so we can check the tracking details "
+                "and provide an updated delivery status."
+            )
+
+        return Action(
+            action_type="respond",
+            content=response
+        )
+
+    # No additional action needed.
+    return Action(
+        action_type="respond",
+        content="Please contact our support team for further assistance."
+    )
 
 
-# 🔥 TASK RUNNER (Phase 2 logs)
-def run_task(task, name):
-    print(f"[START] task={name}", flush=True)
+# --------------------------------------------------
+# ROOT ENDPOINT
+# --------------------------------------------------
 
-    env = SupportEnv(task)
-    obs = env.reset()
+@app.get("/")
+def root():
 
-    total_score = 0
-
-    for step in range(3):
-        action = simple_agent(obs)
-        obs, reward, done, _ = env.step(action)
-
-        print(f"[STEP] step={step+1} reward={reward.score}", flush=True)
-
-        total_score += reward.score
-
-        if done:
-            break
-
-    print(f"[END] task={name} score={round(total_score,2)} steps={step+1}", flush=True)
+    return {
+        "message": "OpenEnv Support Ticket API running",
+        "version": "0.3.0",
+        "status": "healthy"
+    }
 
 
-# 🔥 MAIN FUNCTION (RUN BOTH)
-def main():
-    # Phase 2 logs
-    run_task(EasyTask(), "Easy")
-    run_task(MediumTask(), "Medium")
-    run_task(HardTask(), "Hard")
+# --------------------------------------------------
+# RESET ENVIRONMENT
+# --------------------------------------------------
 
-    # Phase 1 API
-    uvicorn.run("server.app:app", host="0.0.0.0", port=7860)
+@app.post("/reset")
+def reset(difficulty: str = "easy"):
+
+    global current_env
+    global current_obs
+    global current_task
+
+    try:
+        current_task = get_task(difficulty)
+
+        current_env = SupportEnv(current_task)
+
+        current_obs = current_env.reset()
+
+        return {
+            "message": "Ticket created successfully",
+            "difficulty": difficulty,
+            "observation": current_obs.model_dump()
+        }
+
+    except ValueError as error:
+
+        raise HTTPException(
+            status_code=400,
+            detail=str(error)
+        )
 
 
-# 🔥 ENTRY POINT
+# --------------------------------------------------
+# CURRENT ENVIRONMENT STATE
+# --------------------------------------------------
+
+@app.get("/state")
+def state():
+
+    if current_env is None:
+
+        raise HTTPException(
+            status_code=400,
+            detail="Environment not initialized. Call /reset first."
+        )
+
+    return current_env.state()
+
+
+# --------------------------------------------------
+# EXECUTE ONE ACTION
+# --------------------------------------------------
+
+@app.post("/step")
+def step(action: Action):
+
+    global current_obs
+
+    if current_env is None:
+
+        raise HTTPException(
+            status_code=400,
+            detail="Environment not initialized. Call /reset first."
+        )
+
+    try:
+
+        current_obs, reward, done, info = current_env.step(action)
+
+        return {
+            "observation": current_obs.model_dump(),
+            "reward": reward.model_dump(),
+            "done": done,
+            "info": info,
+            "state": current_env.state()
+        }
+
+    except (RuntimeError, ValueError) as error:
+
+        raise HTTPException(
+            status_code=400,
+            detail=str(error)
+        )
+
+
+# --------------------------------------------------
+# AUTOMATIC AGENT EXECUTION
+# --------------------------------------------------
+
+@app.post("/run-agent")
+def run_agent():
+
+    global current_obs
+
+    if current_env is None:
+
+        raise HTTPException(
+            status_code=400,
+            detail="Environment not initialized. Call /reset first."
+        )
+
+    results = []
+
+    try:
+
+        for step_number in range(3):
+
+            if current_env.done:
+                break
+
+            action = simple_agent(current_obs)
+
+            current_obs, reward, done, info = current_env.step(action)
+
+            results.append({
+                "step": step_number + 1,
+                "action": action.model_dump(),
+                "reward": reward.model_dump(),
+                "done": done,
+                "info": info
+            })
+
+            if done:
+                break
+
+        return {
+            "message": "Agent execution completed",
+            "steps_executed": len(results),
+            "results": results,
+            "final_state": current_env.state()
+        }
+
+    except (RuntimeError, ValueError) as error:
+
+        raise HTTPException(
+            status_code=400,
+            detail=str(error)
+        )
+
+
+# --------------------------------------------------
+# RUN SERVER DIRECTLY
+# --------------------------------------------------
+
 if __name__ == "__main__":
-    main()
+
+    import uvicorn
+
+    uvicorn.run(
+        "server.app:app",
+        host="127.0.0.1",
+        port=8000,
+        reload=True
+    )
