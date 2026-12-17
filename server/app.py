@@ -85,9 +85,15 @@ Choose the next useful action.
 Rules:
 1. Classify the ticket first.
 2. Do not repeat completed actions.
-3. If human intervention is required, escalate.
-4. Otherwise provide an empathetic and useful response.
-5. Include the ticket's important details in your response.
+3. For damaged or broken products:
+   - First classify as damaged_product.
+   - Then provide an empathetic response.
+   - Mention replacement and refund options.
+   - Ask for the order ID and photos of the damaged product.
+   - Finally escalate the ticket to human support.
+4. For payment issues, classify and escalate for investigation.
+5. For ordinary delivery issues, classify and provide a useful response.
+6. Include important ticket details in your response.
 
 Available actions:
 - classify
@@ -111,7 +117,7 @@ Return ONLY valid JSON:
 
             output = response.choices[0].message.content.strip()
 
-            # Handle JSON markdown fences if returned by the model.
+            # Handle JSON markdown fences.
             output = output.replace("```json", "").replace("```", "").strip()
 
             parsed = json.loads(output)
@@ -161,7 +167,7 @@ Return ONLY valid JSON:
             content=category
         )
 
-    # STEP 2: ESCALATION FOR PAYMENT ISSUES
+    # STEP 2: PAYMENT ESCALATION
 
     if (
         ("payment" in query or "deducted" in query)
@@ -183,17 +189,18 @@ Return ONLY valid JSON:
         if "damaged" in query or "broken" in query:
 
             response = (
-                "I am sorry that your product arrived damaged. "
+                "I am sorry your product arrived damaged. "
                 "We understand the inconvenience. "
-                "Please share your order details and photos of the damaged product "
-                "so we can investigate and arrange a suitable resolution."
+                "We can help arrange a replacement or refund. "
+                "Please share your order ID and photos of the damaged product "
+                "so our team can investigate and assist you."
             )
 
         elif "refund" in query:
 
             response = (
                 "I understand your concern regarding the refund. "
-                "Please share your order ID and payment details. "
+                "Please share your order ID and transaction details. "
                 "We will check the refund status and provide an update."
             )
 
@@ -218,7 +225,23 @@ Return ONLY valid JSON:
             content=response
         )
 
-    # No additional action needed.
+    # STEP 4: ESCALATE DAMAGED PRODUCT TICKETS
+
+    if (
+        ("damaged" in query or "broken" in query)
+        and not escalated
+    ):
+
+        return Action(
+            action_type="escalate",
+            content=(
+                "The customer received a damaged product. "
+                "Human support is required to review replacement or refund options."
+            )
+        )
+
+    # NO ADDITIONAL ACTION
+
     return Action(
         action_type="respond",
         content="Please contact our support team for further assistance."
